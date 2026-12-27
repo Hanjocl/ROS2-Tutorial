@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<robot name="camera_servo_stand">
+  <link name="base_link">
+    <inertial>
+      <origin xyz="-0.000434 -0.004317 0.021300" rpy="0.000000 0.000000 0.000000"/>
+      <mass value="0.034143"/>
+      <inertia ixx="0.00004136" ixy="-0.00000071" ixz="-0.00000119" iyy="0.00001378" iyz="0.00000132" izz="0.00003166"/>
+    </inertial>
+    <visual name="base_link_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/visual/base_link.stl"/>
+      </geometry>
+      <material name="base_link_mat">
+        <color rgba="0.75 0.75 0.75 1.0"/>
+      </material>
+    </visual>
+    <collision name="base_link_collision">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/collision/base_link.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="arrow_link">
+    <inertial>
+      <origin xyz="0.006540 0.000000 0.001602" rpy="0.000000 0.000000 0.000000"/>
+      <mass value="0.001429"/>
+      <inertia ixx="0.00000002" ixy="0.00000000" ixz="-0.00000000" iyy="0.00000009" iyz="-0.00000000" izz="0.00000011"/>
+    </inertial>
+    <visual name="arrow_link_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/visual/arrow_link.stl"/>
+      </geometry>
+      <material name="arrow_link_mat">
+        <color rgba="0.75 0.75 0.75 1.0"/>
+      </material>
+    </visual>
+    <collision name="arrow_link_collision">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/collision/arrow_link.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="sg90_servo_link">
+    <inertial>
+      <origin xyz="0.000000 -0.005500 -0.000750" rpy="0.000000 0.000000 0.000000"/>
+      <mass value="0.009000"/>
+      <inertia ixx="0.00000145" ixy="0.00000000" ixz="0.00000000" iyy="0.00000077" iyz="0.00000000" izz="0.00000091"/>
+    </inertial>
+    <visual name="sg90_servo_link_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/visual/sg90_servo_link.stl"/>
+      </geometry>
+      <material name="sg90_servo_link_mat">
+        <color rgba="0.75 0.75 0.75 1.0"/>
+      </material>
+    </visual>
+    <collision name="sg90_servo_link_collision">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/collision/sg90_servo_link.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="pi_camera_module_3_link">
+    <inertial>
+      <origin xyz="0.003400 -0.000000 -0.002500" rpy="0.000000 0.000000 0.000000"/>
+      <mass value="0.004000"/>
+      <inertia ixx="0.00000040" ixy="0.00000000" ixz="0.00000000" iyy="0.00000023" iyz="0.00000000" izz="0.00000025"/>
+    </inertial>
+    <visual name="pi_camera_module_3_link_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/visual/pi_camera_module_3_link.stl"/>
+      </geometry>
+      <material name="pi_camera_module_3_link_mat">
+        <color rgba="0.75 0.75 0.75 1.0"/>
+      </material>
+    </visual>
+    <collision name="pi_camera_module_3_link_collision">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/collision/pi_camera_module_3_link.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="raspberry_pi_5_link">
+    <inertial>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <mass value="0.001000"/>
+      <inertia ixx="0.00000100" ixy="0.00000000" ixz="0.00000000" iyy="0.00000100" iyz="0.00000000" izz="0.00000100"/>
+    </inertial>
+    <visual name="raspberry_pi_5_link_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/visual/raspberry_pi_5_link.stl"/>
+      </geometry>
+      <material name="raspberry_pi_5_link_mat">
+        <color rgba="0.75 0.75 0.75 1.0"/>
+      </material>
+    </visual>
+    <collision name="raspberry_pi_5_link_collision">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/collision/raspberry_pi_5_link.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="arrow_c1_l1" type="revolute">
+    <parent link="base_link"/>
+    <child link="arrow_link"/>
+    <origin xyz="0.000000 0.027000 0.067000" rpy="0.000000 -0.000000 0.000000"/>
+    <axis xyz="0.0000 0.0000 1.0000"/>
+    <limit lower="-1.570796" upper="1.570796" effort="100.0" velocity="1.0"/>
+    <dynamics damping="0.1" friction="0.0"/>
+  </joint>
+  <joint name="sg90_servo_c4_l1" type="fixed">
+    <parent link="base_link"/>
+    <child link="sg90_servo_link"/>
+    <origin xyz="0.000000 0.027000 0.053000" rpy="0.000000 -0.000000 0.000000"/>
+    <axis xyz="0.0000 0.0000 1.0000"/>
+  </joint>
+  <joint name="pi_camera_module_3_c2_l1" type="fixed">
+    <parent link="base_link"/>
+    <child link="pi_camera_module_3_link"/>
+    <origin xyz="-0.003000 -0.027000 0.024500" rpy="0.000000 -0.000000 0.000000"/>
+    <axis xyz="0.0000 0.0000 1.0000"/>
+  </joint>
+  <joint name="raspberry_pi_5_c3_l1" type="fixed">
+    <parent link="base_link"/>
+    <child link="raspberry_pi_5_link"/>
+    <origin xyz="-0.011000 0.000000 0.035000" rpy="0.000000 -0.000000 0.000000"/>
+    <axis xyz="0.0000 0.0000 1.0000"/>
+  </joint>
+</robot>
