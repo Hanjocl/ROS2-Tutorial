@@ -72,7 +72,12 @@ Fusion360URDFExporter/
 │   ├── mesh_exporter.py             # Binary STL exporter
 │   ├── inertial_calc.py             # Mass & inertia tensor aggregation
 │   ├── urdf_writer.py               # Schema-compliant XML generator
+│   ├── pipeline.py                  # Export steps shared by the dialog and the API
+│   ├── api.py                       # Scripting API (`import urdf_exporter_api`)
+│   ├── preflight.py                 # Pre-flight check: warnings before export
 │   └── transform_utils.py           # Matrix3D and RPY orientation utilities
+├── guide/
+│   └── troubleshooting.html         # Troubleshooting guide (opens as a separate window)
 ├── resources/                       # UI button icons (16x16, 32x32, 64x64)
 └── tests/                           # Unit and integration test suite
 ```
@@ -135,7 +140,7 @@ To ensure smooth and accurate URDF generation, follow these modeling conventions
 
 1. Open your robot assembly in Fusion 360.
 2. Ensure your joints and rigid groups are configured.
-3. In the toolbar, click **Export URDF** (in the *Scripts and Add-Ins* panel under the *Solid* tab).
+3. In the toolbar, click **Export URDF** (in the *Add-Ins* panel of the *Utilities* tab).
 4. In the dialog:
    - **Robot Name**: Name of your robot (defaults to the root component name).
    - **Root Component**: (Optional) Select base occurrence, or leave blank to auto-detect grounded part.
@@ -145,8 +150,16 @@ To ensure smooth and accurate URDF generation, follow these modeling conventions
    - **Visual Mesh Quality**: Select `Low`, `Medium`, or `High`.
    - **Joint Naming Convention**: Select preset or enter custom naming template.
    - **Skip Invisible Meshes**: Checked by default for fast kinematic testing.
+   - **Main geometry only**: Not a dialog option. If the design has a selection set named `URDF_Geometry`, only the
+     bodies (or components) in it are used for meshes and inertia, hidden or not. Links, joints and frames stay the same.
    - **Open in Explorer**: Automatically opens the exported folder when complete.
-5. Click **OK**.
+   - **Pre-flight Check**: Runs when the dialog opens and lists potential issues, such as moving joints
+     that are ignored, wheel modules not connected to the base, or parts without joints welded to
+     `base_link`. Click **Run Pre-flight Check** after changing the Root Component or Base Origin.
+   - **Troubleshooting Guide...**: Opens the guide in a separate window, with the latest check results
+     linked to the section that explains each issue and its fix.
+5. Click **OK**. If the check finds errors, you are asked whether to export anyway. Warnings are listed in
+   the final summary and in `urdf_export_diagnostics.txt`.
 6. The exporter will generate:
    ```
    <Export Directory>/<RobotName>/
@@ -160,10 +173,19 @@ To ensure smooth and accurate URDF generation, follow these modeling conventions
 
 ---
 
+## Use by an AI Assistant or Script
+
+While the add-in runs, scripts in Fusion can `import urdf_exporter_api` to run the pre-flight check and to
+export without any dialog. Point the AI at [AI_USAGE.md](AI_USAGE.md).
+
+---
+
 ## Running Automated Tests
 
 Run the test suite using Python:
 ```bash
-python -m unittest discover -s tests -v
+PYTHONPATH=. python -m unittest discover -s tests -v
 ```
-All 51 automated unit and integration tests validate naming conventions, rigid group merging, RPY matrix math, binary STL generation, end-effector export, and end-to-end XML generation.
+Run it from the add-in folder. In PowerShell: `$env:PYTHONPATH='.'; python -m unittest discover -s tests -v`.
+
+All automated unit and integration tests validate naming conventions, rigid group merging, RPY matrix math, binary STL generation, end-effector export, and end-to-end XML generation.

@@ -18,6 +18,7 @@ from config.defaults import (
     JOINT_TYPE_FIXED,
     JOINT_TYPE_PLANAR
 )
+from .tree_walker import node_path
 from .transform_utils import (
     matrix3d_to_rpy,
     axes_vectors_to_rpy,
@@ -178,7 +179,7 @@ class JointAnalyzer:
                 if r_name:
                     clean_n = r_name.strip().lower()
                     occ_target = getattr(orig, 'assemblyContext', None) or occ_ctx
-                    occ_path = getattr(occ_target, 'fullPathName', 'root') if occ_target else 'root'
+                    occ_path = node_path(occ_target, self.tree_nodes) if occ_target else 'root'
                     used_origin_names.add((clean_n, occ_path))
                     used_origin_keys.add(f"name::{clean_n}::{occ_path}")
             except Exception:
@@ -298,12 +299,12 @@ class JointAnalyzer:
             return None
 
         try:
-            info.child_link_path = child_occ.fullPathName
+            info.child_link_path = node_path(child_occ, self.tree_nodes)
         except (RuntimeError, Exception):
             return None
 
         try:
-            info.parent_link_path = parent_occ.fullPathName if parent_occ else 'root'
+            info.parent_link_path = node_path(parent_occ, self.tree_nodes) if parent_occ else 'root'
         except (RuntimeError, Exception):
             info.parent_link_path = 'root'
 
@@ -460,7 +461,7 @@ class JointAnalyzer:
                 continue
 
             occ = getattr(jo, 'assemblyContext', None) or fallback_occ
-            occ_path = getattr(occ, 'fullPathName', 'root') if occ else 'root'
+            occ_path = node_path(occ, self.tree_nodes) if occ else 'root'
 
             if (clean_name_lower, occ_path) in used_origin_names:
                 continue
@@ -732,15 +733,33 @@ class JointAnalyzer:
         except Exception:
             return False
 
+    def _get_motion_value(self, motion, attr):
+        """Read the joint's current position (rad or cm); 0 if unavailable."""
+        try:
+            return float(getattr(motion, attr, 0.0) or 0.0)
+        except Exception:
+            return 0.0
+
+    def _pose_relative_limits(self, lims, current, scale, defaults):
+        """Convert Fusion joint limits to URDF limits.
+
+        Fusion measures min/max from the joint's zero position, but meshes and joint
+        frames are exported at the joint's current position (e.g. its rest angle),
+        which becomes URDF zero. Shift the limits by the current value to match.
+        Disabled limits fall back to the defaults.
+        """
+        lower = (lims.minimumValue - current) * scale if self._is_min_limit_enabled(lims) else defaults['lower']
+        upper = (lims.maximumValue - current) * scale if self._is_max_limit_enabled(lims) else defaults['upper']
+        return lower, upper
+
     def _extract_limits(self, motion, info):
         """Extract min/max limits for revolute and slider joints."""
         if info.joint_type in (JOINT_TYPE_REVOLUTE, JOINT_TYPE_CONTINUOUS):
             if hasattr(motion, 'rotationLimits') and motion.rotationLimits is not None:
-                lims = motion.rotationLimits
-                min_enabled = self._is_min_limit_enabled(lims)
-                max_enabled = self._is_max_limit_enabled(lims)
-                info.limit_lower = lims.minimumValue if min_enabled else DEFAULT_REVOLUTE_LIMITS['lower']
-                info.limit_upper = lims.maximumValue if max_enabled else DEFAULT_REVOLUTE_LIMITS['upper']
+                info.limit_lower, info.limit_upper = self._pose_relative_limits(
+                    motion.rotationLimits, self._get_motion_value(motion, 'rotationValue'),
+                    1.0, DEFAULT_REVOLUTE_LIMITS
+                )
             else:
                 info.limit_lower = DEFAULT_REVOLUTE_LIMITS['lower']
                 info.limit_upper = DEFAULT_REVOLUTE_LIMITS['upper']
@@ -749,12 +768,11 @@ class JointAnalyzer:
 
         elif info.joint_type == JOINT_TYPE_PRISMATIC:
             if hasattr(motion, 'slideLimits') and motion.slideLimits is not None:
-                lims = motion.slideLimits
-                min_enabled = self._is_min_limit_enabled(lims)
-                max_enabled = self._is_max_limit_enabled(lims)
                 # Fusion lengths are in cm -> convert to m
-                info.limit_lower = (lims.minimumValue * CM_TO_M) if min_enabled else DEFAULT_PRISMATIC_LIMITS['lower']
-                info.limit_upper = (lims.maximumValue * CM_TO_M) if max_enabled else DEFAULT_PRISMATIC_LIMITS['upper']
+                info.limit_lower, info.limit_upper = self._pose_relative_limits(
+                    motion.slideLimits, self._get_motion_value(motion, 'slideValue'),
+                    CM_TO_M, DEFAULT_PRISMATIC_LIMITS
+                )
             else:
                 info.limit_lower = DEFAULT_PRISMATIC_LIMITS['lower']
                 info.limit_upper = DEFAULT_PRISMATIC_LIMITS['upper']

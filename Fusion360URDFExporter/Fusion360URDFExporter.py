@@ -31,7 +31,6 @@ except ImportError:
 
 import importlib
 from config import defaults
-from core import tree_walker, rigid_resolver, joint_analyzer, kinematic_builder, mesh_exporter, inertial_calc, urdf_writer, transform_utils
 
 def reload_exporter_modules():
     """Reloads all add-in modules from disk so edits take effect immediately without restarting Fusion 360."""
@@ -39,6 +38,8 @@ def reload_exporter_modules():
         'config.defaults',
         'core.transform_utils',
         'core.tree_walker',
+        'core.weights',
+        'core.geometry_filter',
         'core.rigid_resolver',
         'core.joint_analyzer',
         'core.kinematic_builder',
@@ -46,6 +47,9 @@ def reload_exporter_modules():
         'core.inertial_calc',
         'core.urdf_writer',
         'core.diagnostics',
+        'core.preflight',
+        'core.pipeline',
+        'core.api',
     ]
     for mod_name in modules:
         if mod_name in sys.modules:
@@ -54,23 +58,19 @@ def reload_exporter_modules():
             except Exception:
                 pass
 
+# Fusion keeps modules cached when the add-in is restarted: refresh those first, so that
+# modules imported for the first time don't pick up outdated ones
 reload_exporter_modules()
+from core import pipeline, api
 
 from config.defaults import (
     MESH_QUALITIES,
     DEFAULT_MESH_QUALITY,
     DEFAULT_SKIP_INVISIBLE,
+    DEFAULT_INERTIA_VISIBLE_ONLY,
     JOINT_NAMING_PRESETS,
     DEFAULT_JOINT_NAMING_PATTERN
 )
-from core.tree_walker import AssemblyTreeWalker
-from core.rigid_resolver import RigidGroupResolver
-from core.joint_analyzer import JointAnalyzer
-from core.kinematic_builder import KinematicTreeBuilder
-from core.mesh_exporter import MeshExporter
-from core.inertial_calc import InertialCalculator
-from core.urdf_writer import URDFWriter
-from core.transform_utils import get_world_transform
 
 CMD_ID = 'Fusion360URDFExporter_Cmd'
 CMD_NAME = 'Export URDF'
@@ -78,8 +78,98 @@ CMD_DESCRIPTION = 'Exports current assembly and sub-assemblies to a URDF model.'
 WORKSPACE_ID = 'FusionSolidEnvironment'
 PANEL_ID = 'SolidScriptsAddinsPanel'
 
+GUIDE_PALETTE_ID = 'Fusion360URDFExporter_GuidePalette'
+GUIDE_HTML_PATH = os.path.join(ADDIN_DIR, 'guide', 'troubleshooting.html')
+
+# Scripts and AI assistants in Fusion reach the exporter with
+# `import urdf_exporter_api` while the add-in runs (see AI_USAGE.md)
+API_MODULE_NAME = 'urdf_exporter_api'
+
 # Persistent collection to prevent garbage collection of event handlers
 handlers = []
+
+# JSON of the most recent pre-flight result, sent to the troubleshooting guide window
+_latest_preflight_json = ''
+
+
+def _run_preflight_from_inputs(inputs):
+    """Run the pre-flight check using the current dialog selections and store the result."""
+    import core.preflight
+    app = adsk.core.Application.get()
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    if not design:
+        return None
+
+    selected_root_occ = None
+    root_input = inputs.itemById('rootComponentSelect')
+    if root_input and root_input.selectionCount > 0:
+        selected_root_occ = root_input.selection(0).entity
+    selected_base_jo = None
+    base_input = inputs.itemById('baseOriginSelect')
+    if base_input and base_input.selectionCount > 0:
+        selected_base_jo = base_input.selection(0).entity
+    pattern_input = inputs.itemById('jointNamingPattern')
+    naming = pattern_input.value.strip() if pattern_input and pattern_input.value.strip() else DEFAULT_JOINT_NAMING_PATTERN
+
+    result = core.preflight.run_preflight(
+        design.rootComponent,
+        selected_root_occ=selected_root_occ,
+        selected_base_jo=selected_base_jo,
+        naming_pattern=naming
+    )
+    _store_preflight_result(result)
+    return result
+
+
+def _store_preflight_result(result):
+    global _latest_preflight_json
+    _latest_preflight_json = result.to_json()
+    _send_results_to_guide()
+
+
+def _send_results_to_guide():
+    try:
+        ui = adsk.core.Application.get().userInterface
+        palette = ui.palettes.itemById(GUIDE_PALETTE_ID)
+        if palette and _latest_preflight_json:
+            palette.sendInfoToHTML('issues', _latest_preflight_json)
+    except Exception:
+        pass
+
+
+class GuidePaletteHTMLHandler(adsk.core.HTMLEventHandler):
+    """Answers the guide page's 'ready' request with the latest pre-flight results."""
+    def __init__(self):
+        super().__init__()
+
+    def notify(self, args):
+        try:
+            html_args = adsk.core.HTMLEventArgs.cast(args)
+            if html_args.action == 'ready':
+                _send_results_to_guide()
+            html_args.returnData = 'OK'
+        except Exception:
+            pass
+
+
+def show_troubleshooting_guide():
+    """Open the troubleshooting guide in its own floating window (Fusion palette)."""
+    app = adsk.core.Application.get()
+    ui = app.userInterface
+    palette = ui.palettes.itemById(GUIDE_PALETTE_ID)
+    if palette is None:
+        palette = ui.palettes.add(
+            GUIDE_PALETTE_ID, 'URDF Export - Troubleshooting Guide', GUIDE_HTML_PATH,
+            True, True, True, 560, 720, True
+        )
+        palette.dockingState = adsk.core.PaletteDockingStates.PaletteDockStateFloating
+        on_html = GuidePaletteHTMLHandler()
+        palette.incomingFromHTML.add(on_html)
+        handlers.append(on_html)
+    else:
+        palette.isVisible = True
+    _send_results_to_guide()
+    return palette
 
 
 class URDFCommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
@@ -175,9 +265,31 @@ class URDFCommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
             skip_inv_chk = inputs.addBoolValueInput('skipInvisibleMeshes', 'Skip Invisible Meshes', True, '', DEFAULT_SKIP_INVISIBLE)
             skip_inv_chk.tooltip = 'Skip STL mesh export for hidden or invisible components to enable fast testing while preserving all joints and kinematic tree'
 
+            # 7b. Inertia from Visible Bodies Only Checkbox (Default: False)
+            inertia_vis_chk = inputs.addBoolValueInput('inertiaVisibleOnly', 'Inertia From Visible Bodies Only', True, '', DEFAULT_INERTIA_VISIBLE_ONLY)
+            inertia_vis_chk.tooltip = (
+                'When checked, mass, center of mass and inertia are computed only from visible bodies.\n'
+                'When unchecked, all bodies (including hidden ones) contribute to the inertial values.'
+            )
+
             # 8. Option to open the exported package in Explorer when finished
             open_chk = inputs.addBoolValueInput('openExplorerOnFinish', 'Open in Explorer', True, '', True)
             open_chk.tooltip = 'Open Windows Explorer at the export folder after export completes'
+
+            # 8b. Pre-flight check results and troubleshooting guide
+            preflight_box = inputs.addTextBoxCommandInput(
+                'preflightResults', 'Pre-flight Check',
+                'Checking the assembly...', 8, True
+            )
+            preflight_box.isFullWidth = True
+            run_btn = inputs.addBoolValueInput('preflightRunBtn', ' ', False, '', False)
+            run_btn.text = 'Run Pre-flight Check'
+            run_btn.isFullWidth = False
+            run_btn.tooltip = 'Analyze the assembly with the current selections and list potential export issues'
+            guide_btn = inputs.addBoolValueInput('openGuideBtn', ' ', False, '', False)
+            guide_btn.text = 'Troubleshooting Guide...'
+            guide_btn.isFullWidth = False
+            guide_btn.tooltip = 'Open the troubleshooting guide in a separate window'
 
             # 9. Assembly & Modeling Guidelines (Collapsible Help Section)
             guide_grp = inputs.addGroupCommandInput('guidelinesGroup', 'Assembly & Modeling Guidelines (Help)')
@@ -211,6 +323,15 @@ class URDFCommandCreatedHandler(adsk.core.CommandCreatedEventHandler):
             guide_box = guide_grp.children.addTextBoxCommandInput('guidelinesText', '', guidelines_html, 18, True)
             guide_box.isFullWidth = True
 
+            # Run the pre-flight check right away so warnings are visible before exporting
+            try:
+                result = _run_preflight_from_inputs(inputs)
+                if result is not None:
+                    preflight_box.formattedText = result.to_html()
+            except Exception:
+                preflight_box.formattedText = 'Pre-flight check failed to run. See the Text Commands log.'
+                app.log(f'Pre-flight check failed:\n{traceback.format_exc()}')
+
         except:
             if HAS_ADSK:
                 app = adsk.core.Application.get()
@@ -242,6 +363,24 @@ class URDFCommandInputChangedHandler(adsk.core.InputChangedEventHandler):
                 if res == adsk.core.DialogResults.DialogOK:
                     if out_input:
                         out_input.value = folder_dlg.folder
+            elif changed_input.id == 'preflightRunBtn':
+                cmd_inputs = args.firingEvent.sender.commandInputs
+                box = cmd_inputs.itemById('preflightResults')
+                if box:
+                    box.formattedText = 'Checking the assembly...'
+                adsk.doEvents()
+                result = _run_preflight_from_inputs(cmd_inputs)
+                if box and result is not None:
+                    box.formattedText = result.to_html()
+            elif changed_input.id == 'openGuideBtn':
+                show_troubleshooting_guide()
+            elif changed_input.id in ('rootComponentSelect', 'baseOriginSelect'):
+                cmd_inputs = args.firingEvent.sender.commandInputs
+                box = cmd_inputs.itemById('preflightResults')
+                if box:
+                    box.formattedText = (
+                        '<i>Selection changed. Click <b>Run Pre-flight Check</b> to update the results.</i>'
+                    )
             elif changed_input.id == 'jointNamingPreset':
                 cmd_inputs = args.inputs
                 pattern_input = cmd_inputs.itemById('jointNamingPattern')
@@ -337,8 +476,10 @@ class URDFCommandExecuteHandler(adsk.core.CommandEventHandler):
             base_origin_input = inputs.itemById('baseOriginSelect')
 
             robot_name = robot_name_input.value if robot_name_input else 'robot'
-            robot_name = re.sub(r'[^a-zA-Z0-9_]', '_', robot_name).strip('_').lower() or 'robot'
+            robot_name = pipeline.clean_robot_name(robot_name)
             skip_invisible = skip_inv_input.value if skip_inv_input else DEFAULT_SKIP_INVISIBLE
+            inertia_vis_input = inputs.itemById('inertiaVisibleOnly')
+            inertia_visible_only = inertia_vis_input.value if inertia_vis_input else DEFAULT_INERTIA_VISIBLE_ONLY
 
             pattern_input = inputs.itemById('jointNamingPattern')
             naming_pattern = pattern_input.value.strip() if pattern_input and pattern_input.value.strip() else DEFAULT_JOINT_NAMING_PATTERN
@@ -371,212 +512,50 @@ class URDFCommandExecuteHandler(adsk.core.CommandEventHandler):
             mesh_quality = quality_input.selectedItem.name if quality_input and quality_input.selectedItem else DEFAULT_MESH_QUALITY
 
             pkg_dir = os.path.join(base_output_dir, robot_name)
-            os.makedirs(pkg_dir, exist_ok=True)
-
-            root = design.rootComponent
 
             # -------------------------------------------------------------
             # Pipeline Execution with Real-Time Progress Dialog
             # -------------------------------------------------------------
             progress = ExportProgressDialog(ui, title=f"Exporting '{robot_name}' URDF")
 
+            def on_progress(message, percent):
+                progress.update(message, percent)
+                return not progress.was_cancelled
+
             # Force reload of all modules on execution to ensure latest edits on disk are run
-            progress.update("Step 1/7: Initializing modules and scanning assembly...", 5)
+            on_progress("Step 1/7: Initializing modules and scanning assembly...", 5)
             reload_exporter_modules()
-            import core.tree_walker
-            import core.rigid_resolver
-            import core.joint_analyzer
-            import core.kinematic_builder
-            import core.mesh_exporter
-            import core.inertial_calc
-            import core.urdf_writer
-            import core.transform_utils
-
-            AssemblyTreeWalker = core.tree_walker.AssemblyTreeWalker
-            RigidGroupResolver = core.rigid_resolver.RigidGroupResolver
-            JointAnalyzer = core.joint_analyzer.JointAnalyzer
-            KinematicTreeBuilder = core.kinematic_builder.KinematicTreeBuilder
-            MeshExporter = core.mesh_exporter.MeshExporter
-            InertialCalculator = core.inertial_calc.InertialCalculator
-            URDFWriter = core.urdf_writer.URDFWriter
-            get_world_transform = core.transform_utils.get_world_transform
-            get_world_transform_as_list = core.transform_utils.get_world_transform_as_list
-            extract_joint_origin_world_frame = core.transform_utils.extract_joint_origin_world_frame
-
             app.log(f"Starting URDF export for '{robot_name}'...")
 
-            # Extract 4x4 base frame (cm) if custom origin or root component selected
-            base_origin_world_frame = None
-            if selected_base_jo:
-                base_origin_world_frame = extract_joint_origin_world_frame(selected_base_jo, selected_root_occ)
-            elif selected_root_occ:
-                base_origin_world_frame = get_world_transform_as_list(selected_root_occ)
-
-            # 1. Walk assembly tree (anchoring base to selected occurrence if provided)
-            progress.update("Step 1/7: Scanning assembly structure and occurrences...", 8)
-            walker = AssemblyTreeWalker(root, selected_base_occ=selected_root_occ)
-            walker.walk()
-
-            if progress.was_cancelled:
-                progress.hide()
-                ui.messageBox("URDF export was cancelled by user.", "Export Cancelled")
-                return
-
-            # 2. Analyze kinematic joints
-            progress.update("Step 2/7: Analyzing joints and kinematic motion...", 16)
-            analyzer = JointAnalyzer(root, tree_nodes=walker.all_nodes)
-            joint_infos = analyzer.analyze_all(selected_base_origin=selected_base_jo)
-
-            if progress.was_cancelled:
-                progress.hide()
-                ui.messageBox("URDF export was cancelled by user.", "Export Cancelled")
-                return
-
-            # Collect protected kinematic link paths (moving children of revolute/prismatic joints)
-            protected_paths = set()
-            for ji in joint_infos:
-                if ji.child_link_path:
-                    protected_paths.add(ji.child_link_path)
-
-            # 3. Resolve rigid groups and rigid joints (protecting kinematic links and base_node)
-            progress.update("Step 3/7: Resolving rigid groups and rigid joints...", 24)
-            resolver = RigidGroupResolver(
-                root,
-                walker.all_nodes,
-                base_node=walker.base_node,
-                protected_paths=protected_paths
+            analysis = pipeline.analyze(
+                design.rootComponent, selected_root_occ, selected_base_jo, naming_pattern, on_progress
             )
-            resolver.resolve()
+            links, joints = analysis.links, analysis.joints
+            preflight_result = analysis.preflight
+            geometry = analysis.geometry
+            _store_preflight_result(preflight_result)
 
-            if progress.was_cancelled:
+            if preflight_result.has_errors:
                 progress.hide()
-                ui.messageBox("URDF export was cancelled by user.", "Export Cancelled")
-                return
+                answer = ui.messageBox(
+                    preflight_result.to_text() + '\n\nExport anyway?',
+                    'URDF Pre-flight Check',
+                    adsk.core.MessageBoxButtonTypes.YesNoButtonType,
+                    adsk.core.MessageBoxIconTypes.WarningIconType
+                )
+                if answer != adsk.core.DialogResults.DialogYes:
+                    show_troubleshooting_guide()
+                    return
+                progress = ExportProgressDialog(ui, title=f"Exporting '{robot_name}' URDF")
 
-            # 4. Build kinematic tree with ordered naming convention
-            progress.update("Step 4/7: Building kinematic tree and coordinate frames...", 32)
-            builder = KinematicTreeBuilder(
-                walker.all_nodes,
-                joint_infos,
-                base_node=walker.base_node,
-                base_origin_world_frame=base_origin_world_frame,
-                naming_pattern=naming_pattern
+            urdf_file_path = pipeline.write_package(
+                design, analysis, robot_name, pkg_dir,
+                mesh_quality=mesh_quality,
+                skip_invisible=skip_invisible,
+                inertia_visible_only=inertia_visible_only,
+                progress=on_progress,
+                log=app.log
             )
-            links, joints = builder.build()
-
-            # Generate diagnostic report in the export directory
-            try:
-                import core.diagnostics
-                core.diagnostics.generate_diagnostic_report(
-                    design, selected_root_occ, walker, resolver, analyzer, builder, pkg_dir
-                )
-            except Exception as e:
-                app.log(f"Warning: Failed to write diagnostic report: {e}")
-
-            if progress.was_cancelled:
-                progress.hide()
-                ui.messageBox("URDF export was cancelled by user.", "Export Cancelled")
-                return
-
-            # Map link names to occurrence nodes for transform lookup
-            link_to_node = {}
-            for path, node in walker.all_nodes.items():
-                if not node.is_merged:
-                    l = builder._link_map.get(path)
-                    if l:
-                        link_to_node[l.name] = node
-            if walker.base_node:
-                link_to_node['base_link'] = walker.base_node
-
-            # 5. Export Meshes (Visual and Collision)
-            progress.update("Step 5/7: Exporting STL meshes...", 35)
-            mesh_exporter = MeshExporter(
-                design,
-                pkg_dir,
-                visual_quality=mesh_quality,
-                skip_invisible=skip_invisible
-            )
-            num_links = max(1, len(links))
-            cancelled = False
-
-            for i, link in enumerate(links):
-                if progress.was_cancelled:
-                    cancelled = True
-                    break
-
-                link_start_pct = 35 + int(45 * (i / num_links))
-                link_end_pct = 35 + int(45 * ((i + 1) / num_links))
-
-                def make_mesh_cb(l_name, start_p, end_p, link_idx, total_l):
-                    def cb(b_idx, total_b, b_name, mesh_t):
-                        if progress.was_cancelled:
-                            return False
-                        sub_pct = start_p + int((end_p - start_p) * (b_idx / max(1, total_b)))
-                        msg = (
-                            f"Step 5/7: Exporting {mesh_t} mesh for '{l_name}' ({link_idx}/{total_l})\n"
-                            f"Component/Body {b_idx}/{total_b}: {b_name}"
-                        )
-                        progress.update(msg, sub_pct)
-                        return True
-                    return cb
-
-                progress.update(
-                    f"Step 5/7: Exporting meshes for '{link.name}' ({i + 1}/{num_links})...",
-                    link_start_pct
-                )
-
-                frame_transform = link.frame_world_transform
-                if frame_transform is None:
-                    occ_node = link_to_node.get(link.name)
-                    if occ_node and occ_node.occurrence:
-                        frame_transform = get_world_transform(occ_node.occurrence)
-
-                res = mesh_exporter.export_link_meshes(
-                    link,
-                    frame_transform,
-                    progress_callback=make_mesh_cb(link.name, link_start_pct, link_end_pct, i + 1, num_links)
-                )
-                if res is False or progress.was_cancelled:
-                    cancelled = True
-                    break
-
-            if cancelled:
-                progress.hide()
-                ui.messageBox("URDF export was cancelled by user.", "Export Cancelled")
-                return
-
-            # 6. Compute Physical Inertia Properties
-            progress.update("Step 6/7: Computing link inertial properties...", 82)
-            inertial_calc = InertialCalculator()
-            for i, link in enumerate(links):
-                if progress.was_cancelled:
-                    cancelled = True
-                    break
-
-                pct = 82 + int(12 * ((i + 1) / num_links))
-                progress.update(f"Step 6/7: Computing inertia for '{link.name}' ({i + 1}/{num_links})...", pct)
-
-                frame_transform = link.frame_world_transform
-                if frame_transform is None:
-                    occ_node = link_to_node.get(link.name)
-                    if occ_node and occ_node.occurrence:
-                        frame_transform = get_world_transform(occ_node.occurrence)
-                inertial_calc.compute_link_inertial(link, frame_transform)
-
-            if cancelled:
-                progress.hide()
-                ui.messageBox("URDF export was cancelled by user.", "Export Cancelled")
-                return
-
-            # 7. Write URDF XML
-            progress.update("Step 7/7: Writing URDF XML package...", 96)
-            writer = URDFWriter(robot_name, links, joints)
-            urdf_content = writer.generate()
-            urdf_file_path = os.path.join(pkg_dir, f"{robot_name}.urdf")
-            with open(urdf_file_path, 'w', encoding='utf-8') as f:
-                f.write(urdf_content)
-
-            progress.update("Export complete!", 100)
 
             # Close progress dialog before displaying summary dialog
             progress.hide()
@@ -601,9 +580,29 @@ class URDFCommandExecuteHandler(adsk.core.CommandEventHandler):
                 f"Joints: {len(joints)}\n"
                 f"Joint Naming: {naming_pattern}\n"
                 f"Visual Quality: {mesh_quality}\n"
+                f"Inertia From: {'Exported bodies only' if geometry else 'Visible bodies only' if inertia_visible_only else 'All bodies'}\n"
+                f"Bodies: {f'{geometry[0]} of {geometry[1]} (URDF_Geometry selection set)' if geometry else 'All'}\n"
                 f"Output Location:\n{urdf_file_path}"
             )
-            ui.messageBox(summary_msg, "Export Succeeded")
+            has_findings = preflight_result.count('error') + preflight_result.count('warning') > 0
+            if has_findings:
+                summary_msg += (
+                    f"\n\n{preflight_result.summary_line()}\n"
+                    "Open the Troubleshooting Guide to review them?"
+                )
+                answer = ui.messageBox(
+                    summary_msg, "Export Succeeded",
+                    adsk.core.MessageBoxButtonTypes.YesNoButtonType,
+                    adsk.core.MessageBoxIconTypes.WarningIconType
+                )
+                if answer == adsk.core.DialogResults.DialogYes:
+                    show_troubleshooting_guide()
+            else:
+                ui.messageBox(summary_msg, "Export Succeeded")
+
+        except pipeline.ExportCancelled:
+            progress.hide()
+            ui.messageBox("URDF export was cancelled by user.", "Export Cancelled")
 
         except:
             if progress:
@@ -629,6 +628,8 @@ def run(context):
     ui = app.userInterface
 
     try:
+        sys.modules[API_MODULE_NAME] = api
+
         # Create command definition
         cmd_defs = ui.commandDefinitions
         cmd_def = cmd_defs.itemById(CMD_ID)
@@ -682,6 +683,14 @@ def stop(context):
         cmd_def = ui.commandDefinitions.itemById(CMD_ID)
         if cmd_def:
             cmd_def.deleteMe()
+
+        # Close the troubleshooting guide window
+        palette = ui.palettes.itemById(GUIDE_PALETTE_ID)
+        if palette:
+            palette.deleteMe()
+
+        if sys.modules.get(API_MODULE_NAME) is api:
+            del sys.modules[API_MODULE_NAME]
 
         handlers.clear()
         app.log(f"Add-in '{CMD_NAME}' unloaded successfully.")

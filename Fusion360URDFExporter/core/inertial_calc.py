@@ -13,6 +13,7 @@ from .transform_utils import (
     pure_matrix_multiply,
     IDENTITY_16
 )
+from .mesh_exporter import is_body_visible
 
 try:
     import adsk.core
@@ -25,6 +26,10 @@ except ImportError:
 class InertialCalculator:
     """Computes mass properties and aggregates inertia tensors for URDF links."""
 
+    def __init__(self, visible_only=False):
+        # When True, hidden bodies (or bodies in hidden components) are excluded
+        self.visible_only = visible_only
+
     def compute_link_inertial(self, link, link_world_transform=None):
         """Compute aggregate mass, CoM, and 3D inertia tensor for all bodies in a link.
         
@@ -32,7 +37,16 @@ class InertialCalculator:
             link (URDFLink): The link to calculate.
             link_world_transform (sequence or Matrix3D, optional): Transform of the link frame.
         """
-        if not link.bodies:
+        bodies = link.bodies
+        if self.visible_only:
+            bodies = [b for b in bodies if is_body_visible(b)]
+
+        known_bodies = getattr(link, 'known_bodies', [])
+        known_masses = getattr(link, 'known_masses', [])
+        if known_bodies:
+            bodies = [b for b in bodies if not any(b is k or b == k for k in known_bodies)]
+
+        if not bodies and not known_masses:
             # Massless / virtual link
             link.mass = 0.001
             link.com = [0.0, 0.0, 0.0]
@@ -49,7 +63,18 @@ class InertialCalculator:
         T_link = to_flat_matrix(link_world_transform)
         T_link_inv = pure_matrix_invert(T_link)
 
-        for body in link.bodies:
+        items = [(body, None) for body in bodies]
+        for kind, kg, item in known_masses:
+            if kind == 'body':
+                items.append((item, kg))
+            else:
+                part = self._box_properties(kg, item, T_link_inv)
+                total_mass += part[0]
+                for axis in range(3):
+                    weighted_com[axis] += part[0] * part[1][axis]
+                body_data.append(part)
+
+        for body, known_kg in items:
             occ = getattr(body, '_source_occ', getattr(body, 'assemblyContext', None))
             body_world = get_world_transform_as_list(occ) if occ else list(IDENTITY_16)
 
@@ -57,6 +82,9 @@ class InertialCalculator:
             body_to_link = pure_matrix_multiply(T_link_inv, body_world)
 
             m, com_link, i_tensor = self._get_body_properties(body, body_to_link)
+            if known_kg is not None and m > 0:
+                i_tensor = {k: v * known_kg / m for k, v in i_tensor.items()}
+                m = known_kg
             if m > 0:
                 total_mass += m
                 weighted_com[0] += m * com_link[0]
@@ -165,6 +193,18 @@ class InertialCalculator:
                 'ixx': 1e-6, 'ixy': 0.0, 'ixz': 0.0,
                 'iyy': 1e-6, 'iyz': 0.0, 'izz': 1e-6
             }
+
+    @staticmethod
+    def _box_properties(kg, box, world_to_link):
+        """Mass, CoM (m) and inertia (kg*m^2) in the link frame of a uniform box given in world space (cm)."""
+        lo, hi, t = box.minPoint, box.maxPoint, world_to_link
+        c = [(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2]
+        com = [(sum(t[4 * r + k] * c[k] for k in range(3)) + t[4 * r + 3]) * CM_TO_M for r in range(3)]
+        x2, y2, z2 = [((b - a) * CM_TO_M) ** 2 for a, b in ((lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z))]
+        diag = [kg * (y2 + z2) / 12, kg * (x2 + z2) / 12, kg * (x2 + y2) / 12]
+        inertia = [[sum(t[4 * r + k] * diag[k] * t[4 * s + k] for k in range(3)) for s in range(3)] for r in range(3)]
+        return kg, com, {'ixx': inertia[0][0], 'iyy': inertia[1][1], 'izz': inertia[2][2],
+                         'ixy': inertia[0][1], 'iyz': inertia[1][2], 'ixz': inertia[0][2]}
 
     def _aggregate_inertia(self, body_data, combined_com):
         """Combine multiple inertia tensors using the parallel axis theorem.

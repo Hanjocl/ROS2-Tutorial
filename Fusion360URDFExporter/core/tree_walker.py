@@ -8,6 +8,40 @@ except ImportError:
     HAS_ADSK = False
 
 
+def same_occurrence(a, b):
+    """True if both references point at the same occurrence in the assembly."""
+    if a is None or b is None:
+        return False
+    try:
+        if a is b or a == b:
+            return True
+    except Exception:
+        pass
+    try:
+        tok_a, tok_b = getattr(a, 'entityToken', None), getattr(b, 'entityToken', None)
+        return bool(tok_a) and tok_a == tok_b
+    except Exception:
+        return False
+
+
+def node_path(occ, nodes):
+    """Return the key of occ in nodes.
+
+    Fusion allows several occurrences with the same fullPathName (linked designs whose
+    root components share a name). The walker stores the extra ones as 'path#2', 'path#3', ...
+    """
+    path = occ.fullPathName
+    if not nodes or f"{path}#2" not in nodes:
+        return path
+    key, n = path, 1
+    while key in nodes:
+        if same_occurrence(nodes[key].occurrence, occ):
+            return key
+        n += 1
+        key = f"{path}#{n}"
+    return path
+
+
 class OccurrenceNode:
     """Represents a component/occurrence in the assembly tree."""
     def __init__(self, occurrence=None, parent=None, depth=0):
@@ -17,6 +51,7 @@ class OccurrenceNode:
         self.depth = depth
         self.bodies = []
         self.is_merged = False
+        self.merged_into = None  # OccurrenceNode this node's bodies were merged into (set by RigidGroupResolver)
         self.merged_children = []
 
         if occurrence is not None:
@@ -79,9 +114,8 @@ class AssemblyTreeWalker:
                 except Exception:
                     pass
                 try:
-                    node_path = getattr(node.occurrence, 'fullPathName', None)
-                    target_path = getattr(self.selected_base_occ, 'fullPathName', None)
-                    if node_path and target_path and node_path == target_path:
+                    target_path = node_path(self.selected_base_occ, self.all_nodes)
+                    if target_path and node.full_path == target_path:
                         self.base_node = node
                         break
                 except Exception:
@@ -118,7 +152,13 @@ class AssemblyTreeWalker:
                     node.bodies.append(body)
 
             parent_node.children.append(node)
-            self.all_nodes[occ.fullPathName] = node
+            # Same-named occurrences share a fullPathName: give each its own key
+            key, n = node.full_path, 1
+            while key in self.all_nodes:
+                n += 1
+                key = f"{node.full_path}#{n}"
+            node.full_path = key
+            self.all_nodes[key] = node
 
             # Recursively traverse nested child occurrences
             child_occs = getattr(occ, 'childOccurrences', None)

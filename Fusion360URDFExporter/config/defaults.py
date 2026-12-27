@@ -30,6 +30,9 @@ MESH_QUALITIES = ['Low', 'Medium', 'High']
 DEFAULT_MESH_QUALITY = 'Medium'
 COLLISION_MESH_QUALITY = 'Low'
 DEFAULT_SKIP_INVISIBLE = True
+DEFAULT_INERTIA_VISIBLE_ONLY = False
+# Selection set in the design that limits which bodies are exported
+GEOMETRY_SET_NAME = 'URDF_Geometry'
 
 # URDF joint type mappings
 JOINT_TYPE_REVOLUTE = 'revolute'

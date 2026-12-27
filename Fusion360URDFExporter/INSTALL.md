@@ -30,6 +30,7 @@ AddIns/:
     Fusion360URDFExporter.py:
     config/:
     core/:
+    guide/:
     resources/:
 ```
 
@@ -43,15 +44,15 @@ AddIns/:
 
 ## 4. Check
 
-The **Add-Ins** panel now has the button **Export URDF**. How to use it is explained in [4.1 Exporting a URDF from Fusion](https://github.com/Hanjocl/ROS2-Tutorial/wiki/4-1-Exporting-a-URDF-from-Fusion).
+The **Add-Ins** panel of the **Utilities** tab now has the button **Export URDF**. How to use it is explained in [4.1 Exporting a URDF from Fusion](https://github.com/Hanjocl/ROS2-Tutorial/wiki/4-1-Exporting-a-URDF-from-Fusion).
 
 ## Problems
 
 | Problem | Solution |
 | --- | --- |
 | The add-in is not in the list | Check that the `.manifest` file is directly inside `AddIns\Fusion360URDFExporter`, then open the window again. |
-| There is no **Export URDF** button | Check that the add-in is running and that you are in the **Design** workspace, on the **Solid** tab. |
-| Fusion shows an error when it starts the add-in | Copy the whole folder again. The folders `config`, `core` and `resources` must be there. |
+| There is no **Export URDF** button | Check that the add-in is running and that you are in the **Design** workspace, on the **Utilities** tab. |
+| Fusion shows an error when it starts the add-in | Copy the whole folder again. The folders `config`, `core`, `guide` and `resources` must be there. |
 
 ## Update or remove
 
